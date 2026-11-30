@@ -9,7 +9,8 @@
 #   11 条 → 9 条，cnb.cool/mengxa.com/Octop.git 直接没了）。
 #
 #   本仓库 .git/config 里设了 credential.useHttpPath=true，所以
-#   cnb.cool/mengxa.com/Octop.git 与 gitee.com/webheat/octop_client.git
+#   cnb.cool/mengxa.com/Octop-electron.git（2026-11-28 新建，本仓库的 CNB 镜像目标）、
+#   gitee.com/webheat/octop_client.git 与 gitee.com/webheat/octop-electron.git
 #   只能靠【path 级】条目匹配。条目一丢，`git fetch cnb` 报的是
 #   "could not read Username for 'https://cnb.cool/...'" —— 看不出是凭据问题，
 #   很容易误判成「仓库没了」。
@@ -23,7 +24,8 @@
 #
 # 退出码：0 = 一切正常；1 = 原本有问题、已修复；2 = 仍有问题（需人工看日志）
 #
-# 定时：系统 crond 每天 03:10 跑一次（crontab -l 里能看到）
+# 定时：系统 crond 每天 03:10 跑一次 —— 跑的就是本文件（/opt/Octop/scripts/ 下这份）。
+#       所以本文件内的改动**当天就生效**，不需要往别处同步副本。
 # 手动：bash scripts/check_git_credentials.sh [--no-fix]
 set -uo pipefail
 
@@ -47,8 +49,10 @@ hr()  { say "--------------------------------------------------"; }
 # ---- 本仓库需要的条目（后缀匹配，token 本身不比对）----
 # path 级：本仓库 useHttpPath=true，只认这些
 PATH_ENTRIES=(
+    "cnb.cool/mengxa.com/Octop-electron.git"
     "cnb.cool/mengxa.com/Octop.git"
     "gitee.com/webheat/octop_client.git"
+    "gitee.com/webheat/octop-electron.git"
 )
 # host 级：给本机其它仓库兜底
 HOST_ENTRIES=(
@@ -125,6 +129,13 @@ verify_remote() {
         say "  ✓ $label"
         return 0
     fi
+    # 空仓库（新建的 CNB Octop-electron 就是一个 commit 都没有）：
+    # ls-remote 返回 0 且无输出 —— 认证是通的，只是还没有 HEAD。
+    # 按「必须有 SHA」判会误报失败，让每日自愈 cron 天天报红。
+    if [ "$rc" -eq 0 ] && [ -z "$out" ]; then
+        say "  ✓ $label（空仓库，认证通）"
+        return 0
+    fi
     say "  ✗ $label  → $(printf '%s' "$out" | head -1)"
     return 1
 }
@@ -132,9 +143,13 @@ verify_remote() {
 say ""
 say "== 3/3 远端连通性（隔离 store，不碰真实 store） =="
 hr
+verify_remote "cnb.cool/mengxa.com/Octop-electron.git" "https://cnb.cool/mengxa.com/Octop-electron.git" path \
+    || problems=$((problems + 1))
 verify_remote "cnb.cool/mengxa.com/Octop.git" "https://cnb.cool/mengxa.com/Octop.git" path \
     || problems=$((problems + 1))
 verify_remote "gitee.com/webheat/octop_client.git" "https://gitee.com/webheat/octop_client.git" path \
+    || problems=$((problems + 1))
+verify_remote "gitee.com/webheat/octop-electron.git" "https://gitee.com/webheat/octop-electron.git" path \
     || problems=$((problems + 1))
 verify_remote "gitee.com/webheat/octop（公开仓库）" "https://gitee.com/webheat/octop" any \
     || problems=$((problems + 1))
