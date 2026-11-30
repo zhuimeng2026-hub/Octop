@@ -31,6 +31,7 @@
 3. **编辑与生成必须可恢复**：精细调整、单目标失败、重新渲染或刷新页面不得清空已选素材和用户手改内容；失败只能影响对应目标，不能覆盖已经完成的成片。
 4. **多平台必须是真实规格**：不同画幅必须传递到真实的渲染输入并产出对应像素尺寸；不能只改文件名或在 UI 中假称已生成。
 5. **跨产品分类选材必须覆盖桌面实际入口**：桌面本机向导须将主产品与多选的素材来源分类独立管理。切换查看分类须保留已勾选素材，分镜和本机渲染须使用完整选材。涉及选材、入口或精简模式的改动，须从桌面「视频制作」入口验证两类素材进入同一分镜和实际成片。Web 向导验收与桌面验收分别记录。见[总 PRD §3.2](../../PRD.md#32-素材与视频专用应用核心)。
+6. **本地与远程边界不可混淆**：桌面调试模式的前端修改由 Vite 热更新即时生效；原生桥或 Go 代码变更必须重建/重启桌面壳；后端部署不负责构建前端。文案和验收说明不得把这三种生效方式混为一谈。
 
 > 不变量 1–4 是产品决策，变更须走本文 §0.1 变更记录；**工程流程约束**（改代码前读哪几节、改完跑什么、什么改动必须由谁批准）已迁至 `AGENTS.md` §10，不在本文重复。
 
@@ -42,6 +43,7 @@
 | 2026-11-24 | 本地桌面向导恢复默认下一步、更多参数、精细分镜调整、批量规格状态/重试/ZIP 恢复；增加定向前端与 Go 冒烟测试 | 已实现并验证；桌面壳需重建/重启后加载原生桥 |
 | 2026-11-26 | 步骤模型定为**四阶段**并作为唯一权威；修正 §4「多平台逐平台渲染尚未实现」的过时现状陈述；工程切片迁 `backlog.md` B-007；不变量 5 与防误改流程迁 `AGENTS.md` §10 | 已生效 |
 | 2026-11-28 | 合并远端 `develop`：补回「跨产品分类选材必须覆盖桌面实际入口」为不变量 5（原不变量 5「本地与远程边界」已于 2026-11-26 迁至 `AGENTS.md` §10）；远端 PRD 执行切片里的「P1 成本优化与易用性增强」未排期想法迁 `backlog.md` B-007 | 已生效 |
+| 2026-11-30 | 自 `main` 回灌：恢复「本地与远程边界不可混淆」为不变量 6——2026-11-26 迁往 `AGENTS.md` §10 时该条未在那边落地，若直接丢弃会少一条生效约束 | 已生效；`AGENTS.md` §10 补齐同口径前以本文为准 |
 
 若后续出现“又被简化”“高级字段消失”或“失败重试覆盖成片”，应先视为违反本节不变量，而不是重新定义需求；修复时保留用户草稿和已有产物，并新增对应回归测试。
 
@@ -108,7 +110,8 @@
 ```ts
 type OutputTarget = {
   id: string;
-  platform: 'douyin'|'xiaohongshu'|'channels'|'kuaishou'|'bilibili'|'tiktok'|'instagram'|'youtube'|'custom';
+  /** Optional legacy platform hint; the rendered file is identified by profile and dimensions. */
+  platform?: 'douyin'|'xiaohongshu'|'channels'|'kuaishou'|'bilibili'|'tiktok'|'instagram'|'youtube'|'custom';
   profile: 'short_vertical'|'landscape'|'square'|'custom';
   width: number;
   height: number;
@@ -126,7 +129,7 @@ type OutputTarget = {
 
 **默认建议**而非固定平台强制标准：短视频 1080x1920 / 30fps；横屏 1920x1080 / 30fps；方形 1080x1080 / 30fps。所有具体平台规则是可版本化 preset，用户可覆盖；不要把 YouTube/B站一概等同仅横屏（Shorts 也可竖屏），Instagram 同理可选 Reels。多平台通常可以合并相同 render profile 避免重复生成；差异化字幕安全区、片尾 CTA 和平台文案时则各自生成变体。
 
-一个源故事板对应多个 **OutputVariant**，包括 crop/contain/blur padding、safe areas、caption layout、localization、BGM 权益约束。每个平台输出独立文件及 manifest.json，UI 必须呈现「预计产物」与真实完成情况。
+一个源故事板对应多个 **OutputVariant**，包括 crop/contain/blur padding、safe areas、caption layout、localization、BGM 权益约束。相同渲染规格的平台共享一个真实文件；只有规格或版式确实不同才输出独立文件及 manifest.json，UI 必须呈现「预计产物」与真实完成情况。
 
 保持 `script.json` 向后兼容：旧 schema 不支持的字段放在版本化 `output-manifest.json` 或新增可选字段，由渲染入口消费；老式单平台 ZIP 仍应可渲染。不使用「只改文件名」伪造多比例输出；每个变体真实创建对应尺寸的 Remotion Composition/render input。
 

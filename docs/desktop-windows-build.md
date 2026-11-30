@@ -232,6 +232,16 @@ bash scripts/release-video-components.sh \
 > 发布后务必核对三台 sha256 一致（脚本会自动做）。
 
 ### 3.6 打绿色版（默认交付物）
+
+> ★ **发版请走一键脚本，不要手工拼命令**：
+> `bash scripts/gitee/release_client.sh --dry-run`（本地构建+校验+打包，不写远端），
+> 确认后去掉 `--dry-run` 正式发布。脚本强制从 `origin/main` 的干净 worktree 构建，
+> 内置产物字符串闸门（`octopDesktopLibrary` 等），缺桥接立即中止；tag 自动取最大值 +1
+> （Gitee tag 不可移动）。下面是脚本内部执行的等价步骤，供排障参考。
+>
+> **不要复用上一版 exe**：v1.4.1-gitee.9 就是复用了 11-20 的旧壳，而本机素材库桥接
+> 11-22 才合入，导致客户端提示「仅在桌面客户端可用」。前端远程加载 ≠ 壳无需重打。
+
 thin 壳编译完后，用仓库脚本组装成**免安装绿色包**（裸 exe + README，无 NSIS）：
 
 ```bash
@@ -385,6 +395,131 @@ bash scripts/gitee/publish_from_github.sh \
 | arm64 包打出 amd64 的内容 | x64 Git Bash 上把 arm64 误判成 amd64 | 用 arm64 机器，或显式设 `GREEN_HOST_PLAT=windows-arm64` |
 | slim 客户端首启 404 | 运行时 URL 指向的 zip 还没发布 | 先传 zip 再分发客户端；URL 是编译期写死的，改地址要重打 |
 | slim 客户端连了远程服务、没下载运行时 | 构建时没清掉 `DEFAULT_SERVER_URL` | 传 `PORTABLE_RUNTIME_URL` 时打包任务会自动置空远程地址；确认用的是 `package:slim` |
+| **客户端只能出一个视频，选不了多平台** | **staged runtime / CDN 上的 `core.zip` 是旧的** | `runtime.json` 缺 `outputBatchVersion: 1` → 壳侧 `batchSupported` 恒 false → 多平台面板整体不渲染。详见 §7.1 |
+| **下载的 exe 与 zip 里的 exe 功能不一样**（一边有多平台、一边没有） | **两个下载入口 + 旧 tag 产物混用**：裸 exe 与 zip 内 exe 同名，用户比对的是不同批次的构建 | 现在只发 zip（单一入口），发版统一走 `scripts/gitee/release_client.sh`。详见 §7.2 |
+
+### 7.1 多平台输出被静默关掉：`runtime.json` 缺 `outputBatchVersion`
+
+**现象**：视频制作向导里选不了抖音 / 小红书 / B站 等多个平台，只能出一个视频。
+界面不报错，只是**批量面板整块不出现**（`LocalVideoWizard` 的 `batchSupported` 为 false）。
+
+**根因**：批量能力由**运行时产物**的 `runtime.json` 声明，不是由代码声明：
+
+| 位置 | 判据 | 不满足时的后果 |
+|---|---|---|
+| `desktop/src/video_environment.go` `videoOutputBatchSupported()` | `runtime.json` 的 `outputBatchVersion == 1` | `environmentStatus.outputBatchSupported=false` → 前端隐藏批量面板 |
+| `desktop/src/video.go` `startVariants()` | 同上 | 批量渲染直接返回 `BATCH_UNAVAILABLE` |
+
+前端还有第三道闸门 `supportsLocalRenderTargets()`（读 `window.octopDesktopLibrary.renderTargetsVersion`），
+由壳注入、恒为 1——**所以问题一定出在 runtime 产物上，不在前端**。
+
+**判据**：
+
+```bash
+# 期望看到 "outputBatchVersion": 1
+cat desktop/src/video-runtime/runtime.json
+```
+
+缺这个字段说明 runtime 早于多平台功能（`0d3cc58e`，2026-11-23）。
+
+**修复**：重建 staged runtime，再重新打包并发布组件（**只改 `runtime.json` 不够**——
+`desktop-worker.mjs` 也必须是新版，否则 worker 不认 `--targets`，参数会被静默忽略）：
+
+```bash
+# 1) 重建 staged runtime（会联网拉 Node 与 headless shell，慢）
+node remotion/build-desktop-runtime.mjs --target win-x64 --output desktop/src/video-runtime
+# 2) 重新打包 + 上传组件（版本目录要换，否则用户拿到的还是旧包）
+./scripts/release-video-components.sh --base-url https://dw.mengxa.com/video-components/<新版本>/win-x64 --upload ...
+# 3) 重打客户端（manifest URL 写死在 exe 里，指向新版本目录）
+```
+
+**增量更新（推荐，省掉 126 MB 浏览器下载）**：全量重建会把 headless shell 重新下一遍
+（2026-11-25 实测约 40 分钟），而**浏览器与 `node_modules` 通常已经就位且没变**——
+只有 `desktop-worker.mjs` / `render.mjs` / `src/` 与 `runtime.json` 需要更新：
+
+```bash
+# 先确认依赖没变（变了才需要 npm ci）
+diff remotion/package.json desktop/src/video-runtime/package.json && echo "依赖一致，可增量更新"
+
+# 覆盖源码（保留 node_modules 与浏览器）
+cp remotion/desktop-worker.mjs remotion/render.mjs remotion/project.mjs desktop/src/video-runtime/
+cp -r remotion/src/. desktop/src/video-runtime/src/
+
+# 补 runtime.json 的 outputBatchVersion（builder 生成的版本自带，手改的需自己补）
+```
+
+> 增量更新**只适用于本机自测**。要发给用户，仍必须走全量重建 + 重新打包上传——
+> 发布的 `core.zip` 里 `runtime.json` 与 `desktop-worker.mjs` 必须来自同一次构建。
+
+**验证**（改完 runtime 后，三项判据缺一不可）：
+
+```bash
+cat desktop/src/video-runtime/runtime.json | grep outputBatchVersion   # → "outputBatchVersion": 1
+grep -c -- '--targets' desktop/src/video-runtime/desktop-worker.mjs     # → > 0
+```
+
+再跑一次真实验证渲染刷新 `ready.json` 的指纹（worker 变了指纹就变，
+否则自检会一直报 `ENV_NOT_VERIFIED`）：
+
+```bash
+cd desktop/src/video-runtime && ./node.exe desktop-worker.mjs --verify \
+  --cache "$USERPROFILE/.octop/desktop-video-environment"
+```
+
+> ⚠️ **两个必须同步的产物**：`core.zip` 里的 `runtime.json` **和** `desktop-worker.mjs`
+> 来自同一次 staged runtime 重建。从 CDN 下载的旧 `core.zip` 里两者都是旧的
+> （2026-11-25 实测 `dw.mengxa.com/video-components/1.4.0/` 下的 `runtime.json` 无
+> `outputBatchVersion`）——**本机修好不等于用户修好**，组件必须重新发布。
+>
+> **2026-11-25 实测结论**：线上组件目录只有 `1.4.0` 一个版本，且它的 `runtime.json`
+> 缺 `outputBatchVersion`；`1.4.1`–`1.4.4` 均 404。也就是说**当前发出去的绿色版
+> 客户端装完组件后只有单视频输出**。修复必须发一个**新的组件版本目录**（如 `1.4.4`），
+> 并把客户端 exe 里烘焙的 `defaultVideoComponentsURL` 指到新目录——旧目录里的文件被
+> 原地覆盖会让已装组件的客户端走缓存、拿不到新包。
+
+### 7.2 同一个版本，裸 exe 有多平台、zip 里的没有
+
+**现象**：从 Release 页直接下载 `Octop.exe`，客户端有多平台批量输出；从同一个
+Release 下载 `Octop-green-*.zip` 解压，却只有单视频输出。两者看着是"同一版本的两个入口"。
+
+**根因是两层叠加，都不是打包把 exe 改坏了**：
+
+1. **两个下载入口 + 同名文件**。`publish_release.sh` 会把 `--assets-dir` 里所有文件都上传，
+   而脚本又额外 `cp` 了一份裸 `$EXE`，于是 Release 同时挂了裸 `Octop.exe` 和 zip；
+   zip 里那个文件**也叫** `Octop.exe`。用户比对"我下载的 exe"和"zip 里的 exe"时，
+   实际上是两个不同批次的构建，很容易把**更早 tag 的旧 zip**（本地存了几天的那种）
+   当成当前版本，于是"同一版本功能不一样"。
+2. **壳能力只由壳决定**。多平台面板的闸门是 `supportsLocalRenderTargets()`
+   → `window.octopDesktopLibrary.renderTargetsVersion === 1`，这个对象由壳注入。
+   **壳里没有 `library_bridge.go` 就什么都没有**（`v1.4.1-gitee.9` 的旧壳就是这样，
+   连"本机素材库仅在桌面客户端可用"都能在桌面客户端里出现）。
+
+**判据**（拿两个文件对照，不要凭大小/日期猜）：
+
+```bash
+# 1) 两个文件的 sha256 是否相同 —— 不同就是两个批次，不用再往下看功能
+sha256sum Octop.exe unzipped/Octop.exe
+
+# 2) 壳里到底有没有桥接（0 = 缺，禁止发布）
+strings -n 8 Octop.exe | grep -Fc octopDesktopLibrary        # 期望 >= 1
+strings -n 8 Octop.exe | grep -Fc 'renderTargetsVersion'     # 期望 >= 1
+strings -n 8 Octop.exe | grep -Fc 'ocbot.aixifs.com/videogen' # 期望 >= 1
+```
+
+另注：同一份源码在**不同目录**重新 `go build`，sha256 会有差别，但只差 PE 头的
+Go build ID（约 40 字节，`-trimpath` 下前两段 nonce/路径哈希变、第三段内容哈希不变）。
+**功能字符串计数一致就是同一个功能**；发布脚本产出的 sha256 与本地原地构建不同，属正常。
+
+**处理**（已固化，别再手工发版）：
+
+- **只发一个产物：绿色 zip**。`release_client.sh` 不再 `cp` 裸 exe，校验也要求
+  Release 里除 zip 与 Gitee 自动附带的源码归档外**没有多余附件**。
+- **发版必须走脚本**：`bash scripts/gitee/release_client.sh`。它强制从 `origin/main`
+  的最新提交建干净 worktree 重建、对产物做桥接字符串闸门、tag 自动递增。
+  **不要**"复用上次 release 的 exe"——纯前端改动才可能不用重打壳，本机素材库、
+  文件对话框、本地渲染这类能力都在壳里。
+- Release 正文里**不能**再写"前端远程加载，无需重打 exe"这种话，除非已确认本次改动
+  完全在 `dashboard/` 内且不依赖新的壳侧 IPC。
 
 ---
 
